@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:"
+    />
+    <title>截图</title>
+    <link rel="stylesheet" href="shot.css" />
+  </head>
+  <body class="shot-window">
+    <canvas id="stage"></canvas>
+
+    <div id="hint" class="shot-hint">拖拽鼠标框选截图区域 · Esc 取消</div>
+
+    <div id="frame" class="selection-frame hidden">
+      <div class="handle handle-nw" data-handle="nw"></div>
+      <div class="handle handle-n" data-handle="n"></div>
+      <div class="handle handle-ne" data-handle="ne"></div>
+      <div class="handle handle-e" data-handle="e"></div>
+      <div class="handle handle-se" data-handle="se"></div>
+      <div class="handle handle-s" data-handle="s"></div>
+      <div class="handle handle-sw" data-handle="sw"></div>
+      <div class="handle handle-w" data-handle="w"></div>
+      <div id="size-badge" class="size-badge">0 × 0</div>
+    </div>
+
+    <div id="toolbar" class="shot-toolbar hidden" role="toolbar" aria-label="截图标注工具">
+      <div class="tool-group">
+        <button type="button" class="tool-btn" data-tool="move" title="移动选区 (V)">移动</button>
+        <button type="button" class="tool-btn active" data-tool="rect" title="矩形 (R)">矩形</button>
+        <button type="button" class="tool-btn" data-tool="ellipse" title="椭圆 (O)">椭圆</button>
+        <button type="button" class="tool-btn" data-tool="arrow" title="箭头 (A)">箭头</button>
+        <button type="button" class="tool-btn" data-tool="pen" title="画笔 (P)">画笔</button>
+        <button type="button" class="tool-btn" data-tool="text" title="文字 (T)，点击选区放置文字">文字</button>
+        <button type="button" class="tool-btn" data-tool="mosaic" title="马赛克 (M)">马赛克</button>
+      </div>
+      <span class="divider"></span>
+      <div class="tool-group" id="colors" aria-label="颜色"></div>
+      <span class="divider"></span>
+      <div class="tool-group" id="widths" aria-label="粗细">
+        <button type="button" class="width-btn" data-width="0" title="细线"><i style="height:2px"></i></button>
+        <button type="button" class="width-btn active" data-width="1" title="中等"><i style="height:4px"></i></button>
+        <button type="button" class="width-btn" data-width="2" title="粗线"><i style="height:6px"></i></button>
+      </div>
+      <span class="divider"></span>
+      <div class="tool-group">
+        <button type="button" id="undo-btn" class="icon-btn" title="撤销 (Ctrl+Z)" disabled><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button>
+        <button type="button" id="redo-btn" class="icon-btn" title="重做 (Ctrl+Y)" disabled><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg></button>
+      </div>
+      <span class="divider"></span>
+      <div class="tool-group">
+        <button type="button" id="save-btn" class="action-btn" title="保存为 PNG 文件">保存</button>
+        <button type="button" id="cancel-btn" class="action-btn" title="取消截图 (Esc)">✕</button>
+        <button type="button" id="ok-btn" class="action-btn primary" title="完成并复制到剪贴板（双击选区或按 Enter）">✓ 复制</button>
+      </div>
+    </div>
+
+    <div id="sub-hint" class="sub-hint hidden">双击选区完成并复制 · 拖动边缘调整 · Enter 复制 · Esc 取消</div>
+
+    <input id="text-input" class="shot-text-input hidden" type="text" maxlength="200" placeholder="输入文字，Enter 确定" />
+
+    <div id="toast" class="shot-toast hidden"></div>
+    <script src="screenshot.js"></script>
+  </body>
+</html>

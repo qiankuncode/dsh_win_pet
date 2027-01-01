@@ -22,4 +22,15 @@ contextBridge.exposeInMainWorld('petAPI', {
   dismiss: (key) => ipcRenderer.send('panel:dismiss', key),
   reportSize: (width, height) => ipcRenderer.send('panel:size', { width, height }),
   panelContextMenu: () => ipcRenderer.send('panel:context-menu'),
+
+  // Screenshot editor window
+  shotBootstrap: () => ipcRenderer.invoke('shot:bootstrap'),
+  shotFinish: (dataUrl) => ipcRenderer.send('shot:finish', dataUrl),
+  shotSave: (dataUrl) => ipcRenderer.invoke('shot:save', dataUrl),
+  shotCancel: () => ipcRenderer.send('shot:cancel'),
+
+  // Screenshot hotkey settings window
+  shotSettingsBootstrap: () => ipcRenderer.invoke('shot-settings:bootstrap'),
+  shotSettingsApply: (accelerator) => ipcRenderer.invoke('shot-settings:apply', accelerator),
+  closeShotSettings: () => ipcRenderer.send('shot-settings:close'),
 });

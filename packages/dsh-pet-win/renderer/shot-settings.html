@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'"
+    />
+    <title>截图快捷键设置</title>
+    <link rel="stylesheet" href="shot.css" />
+  </head>
+  <body class="shot-settings-body" id="settings-body">
+    <h1 class="settings-title">截图快捷键</h1>
+    <p class="settings-desc">点击下方录制框，按下想使用的新组合键即可立即生效；修改后自动保存。</p>
+
+    <div id="recorder" class="recorder" tabindex="0" role="button" aria-label="录制截图快捷键"></div>
+    <div id="status" class="settings-status">提示：需包含 Ctrl、Alt 或 Win 修饰键。</div>
+
+    <div class="settings-actions">
+      <div>
+        <button type="button" id="reset-btn" class="settings-btn">恢复默认</button>
+        <button type="button" id="toggle-btn" class="settings-btn">禁用快捷键</button>
+      </div>
+      <button type="button" id="close-btn" class="settings-btn primary">完成</button>
+    </div>
+    <div class="settings-footnote">关闭窗口后仍可随时从宠物右键菜单或托盘菜单进入本设置。</div>
+
+    <script src="shot-settings.js"></script>
+  </body>
+</html>

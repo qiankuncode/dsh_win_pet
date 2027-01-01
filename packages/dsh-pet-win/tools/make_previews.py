@@ -136,12 +136,46 @@ def make_panel_states():
     canvas.convert("RGB").save(OUT / "panel-states.png")
 
 
+def make_screenshot_states():
+    pad, gap, label_height = 28, 24, 26
+    inner_width = 900
+    top = Image.open(SRC / "shot-annotate.png").convert("RGBA")
+    top = top.resize((inner_width, round(top.height * inner_width / top.width)), Image.LANCZOS)
+    output = Image.open(SRC / "shot-output.png").convert("RGBA")
+    output_width = 600
+    output = output.resize((output_width, round(output.height * output_width / output.width)), Image.LANCZOS)
+    settings = Image.open(SRC / "shot-settings.png").convert("RGBA")
+    settings_width = inner_width - output_width - gap
+    settings = settings.resize((settings_width, round(settings.height * settings_width / settings.width)), Image.LANCZOS)
+
+    width = inner_width + pad * 2
+    height = pad + label_height + top.height + gap + label_height + max(output.height, settings.height) + pad
+    canvas = gradient((width, height), (248, 249, 252), (235, 241, 251))
+    draw = ImageDraw.Draw(canvas)
+    font = load_font(13, True)
+
+    y = pad
+    draw.text((pad, y), "框选松开进入标注：工具 / 颜色 / 粗细 / 撤销重做 / 保存与复制", font=font, fill=(58, 64, 82))
+    y += label_height
+    canvas.alpha_composite(top, (pad, y))
+    y += top.height + gap
+    draw.text((pad, y), "双击选区导出并复制（裁剪图）", font=font, fill=(58, 64, 82))
+    draw.text((pad + output_width + gap, y), "截图快捷键录制小窗", font=font, fill=(58, 64, 82))
+    y += label_height
+    canvas.alpha_composite(output, (pad, y))
+    canvas.alpha_composite(settings, (pad + output_width + gap, y))
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    canvas.convert("RGB").save(OUT / "screenshot-flow.png")
+
+
 def main():
     if not SRC.is_dir():
         raise SystemExit(f"selftest directory not found: {SRC}")
     make_hero()
     make_pet_states()
     make_panel_states()
+    make_screenshot_states()
     print(f"previews written to {OUT}")
 
 

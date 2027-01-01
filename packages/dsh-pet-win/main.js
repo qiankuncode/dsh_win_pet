@@ -8,6 +8,10 @@ const {
   ipcMain,
   screen,
   nativeImage,
+  clipboard,
+  ClipboardItem,
+  desktopCapturer,
+  dialog,
   nativeTheme,
   systemPreferences,
   globalShortcut,
@@ -18,6 +22,7 @@ const os = require('node:os');
 
 const { DiskProbe, MemoryProbe, CPUProbe, formatBytes } = require('./lib/metrics');
 const { PET_IDS, rowView, computePetState, PetState } = require('./lib/model');
+const { DEFAULT_SHOT_HOTKEY, formatAccelerator, validateAccelerator } = require('./lib/shot-utils');
 
 const APP_DIR = __dirname;
 const DEBUG = process.env.DSH_PET_DEBUG === '1';
@@ -69,6 +74,17 @@ class PetController {
     this.tray = null;
     this.hidden = false;
     this.panelHidden = persisted.panelHidden === true;
+    this.screenshotHotkey = persisted.screenshotHotkey !== undefined
+      ? (typeof persisted.screenshotHotkey === 'string' && persisted.screenshotHotkey ? persisted.screenshotHotkey : null)
+      : DEFAULT_SHOT_HOTKEY;
+    if (this.screenshotHotkey && !validateAccelerator(this.screenshotHotkey).valid) {
+      this.screenshotHotkey = DEFAULT_SHOT_HOTKEY;
+    }
+    this.registeredShotAccelerator = null;
+    this.shotHotkeyRegistered = false;
+    this.shotSession = null;
+    this.shotCapturing = false;
+    this.shotSettingsWin = null;
     this.panelReady = false;
     this.panelSize = { width: 200, height: 98 };
     this.dragging = null;
@@ -131,6 +147,7 @@ class PetController {
     this.timers.push(setInterval(() => this.refreshCPU(), 5000));
 
     const registered = globalShortcut.register('CommandOrControl+Alt+P', () => this.toggleVisible());
+    this.registerScreenshotHotkey();
     debugLog(`started status=${this.statusPath} state=${this.statePath} hotkey=${registered} sprites=${Object.keys(this.sprites.idle).length}`);
 
     nativeTheme.on('updated', () => this.refresh());
@@ -144,6 +161,7 @@ class PetController {
   }
 
   shutdown() {
+    this.endScreenshotSession();
     for (const timer of this.timers) clearInterval(timer);
     this.timers = [];
     if (this.cpuSeedTimer) {
@@ -192,6 +210,7 @@ class PetController {
       petId: this.petId,
       origin: this.origin,
       panelHidden: this.panelHidden,
+      screenshotHotkey: this.screenshotHotkey,
       ...this.model.persistence(),
     };
     try {
@@ -265,13 +284,18 @@ class PetController {
 
   updateTrayMenu() {
     if (!this.tray) return;
+    const shotSuffix = this.screenshotHotkey && this.shotHotkeyRegistered
+      ? ` (${formatAccelerator(this.screenshotHotkey)})`
+      : '';
     const template = [
       { label: '显示宠物 (Ctrl+Alt+P)', enabled: this.hidden, click: () => this.showPet() },
       { label: '隐藏宠物 (Ctrl+Alt+P)', enabled: !this.hidden, click: () => this.hidePet() },
       { label: this.panelHidden ? '显示浮窗' : '隐藏浮窗', click: () => this.togglePanel() },
+      { label: `截图${shotSuffix}`, click: () => this.startScreenshot() },
       { type: 'separator' },
       { label: '清除已完成', click: () => this.dismissCompleted() },
       { label: '回到右下角', click: () => this.resetPosition() },
+      { label: '截图快捷键…', click: () => this.openShotSettings() },
       { type: 'separator' },
       { label: '退出桌面宠物', click: () => this.quit() },
     ];
@@ -289,6 +313,11 @@ class PetController {
     if (this.model.visibleTasks.some((task) => task.state === 'done')) {
       template.push({ label: '清除已完成', click: () => this.dismissCompleted() });
     }
+    const shotSuffix = this.screenshotHotkey && this.shotHotkeyRegistered
+      ? ` (${formatAccelerator(this.screenshotHotkey)})`
+      : '';
+    template.push({ label: `截图${shotSuffix}`, click: () => this.startScreenshot() });
+    template.push({ label: '截图快捷键…', click: () => this.openShotSettings() });
     template.push({ label: '回到右下角', click: () => this.resetPosition() });
     template.push({ label: this.panelHidden ? '显示浮窗' : '隐藏浮窗', click: () => this.togglePanel() });
     template.push({ label: '隐藏宠物', click: () => this.hidePet() });
@@ -644,8 +673,329 @@ class PetController {
   }
 
   toggleVisible() {
+    if (this.shotSession || this.shotCapturing) return;
     if (this.hidden || !this.petWin || !this.petWin.isVisible()) this.showPet();
     else this.hidePet();
+  }
+
+  // ------------------------------------------------------- screenshot feature
+
+  registerScreenshotHotkey() {
+    if (this.registeredShotAccelerator) {
+      try {
+        globalShortcut.unregister(this.registeredShotAccelerator);
+      } catch {
+        /* Ignore stale accelerator cleanup failures. */
+      }
+      this.registeredShotAccelerator = null;
+    }
+    this.shotHotkeyRegistered = false;
+    const hotkey = this.screenshotHotkey;
+    if (!hotkey) {
+      this.updateTrayMenu();
+      return { ok: true, hotkey: null };
+    }
+    const check = validateAccelerator(hotkey);
+    if (!check.valid) {
+      this.updateTrayMenu();
+      return { ok: false, reason: check.reason };
+    }
+    const ok = globalShortcut.register(check.canonical, () => {
+      this.startScreenshot().catch((error) => debugLog(`screenshot failed: ${error.message}`));
+    });
+    if (ok) {
+      this.registeredShotAccelerator = check.canonical;
+      this.shotHotkeyRegistered = true;
+    }
+    debugLog(`screenshot hotkey registered=${ok} accelerator=${check.canonical}`);
+    this.updateTrayMenu();
+    return ok
+      ? { ok: true, hotkey: check.canonical }
+      : { ok: false, reason: '快捷键已被其他程序占用' };
+  }
+
+  applyScreenshotHotkey(accelerator) {
+    if (accelerator === null || accelerator === '') {
+      if (this.registeredShotAccelerator) globalShortcut.unregister(this.registeredShotAccelerator);
+      this.registeredShotAccelerator = null;
+      this.shotHotkeyRegistered = false;
+      this.screenshotHotkey = null;
+      this.saveState();
+      this.updateTrayMenu();
+      debugLog('screenshot hotkey disabled');
+      return { ok: true, hotkey: null };
+    }
+
+    const check = validateAccelerator(String(accelerator || ''));
+    if (!check.valid) return { ok: false, reason: check.reason };
+    const canonical = check.canonical;
+    if (canonical === this.registeredShotAccelerator) {
+      this.screenshotHotkey = canonical;
+      this.shotHotkeyRegistered = true;
+      this.saveState();
+      this.updateTrayMenu();
+      return { ok: true, hotkey: canonical };
+    }
+
+    const previousRegistered = this.registeredShotAccelerator;
+    if (previousRegistered) globalShortcut.unregister(previousRegistered);
+    this.registeredShotAccelerator = null;
+    this.shotHotkeyRegistered = false;
+
+    const ok = globalShortcut.register(canonical, () => {
+      this.startScreenshot().catch((error) => debugLog(`screenshot failed: ${error.message}`));
+    });
+    if (!ok) {
+      // Restore the previous working hotkey when the new one cannot be registered.
+      if (previousRegistered && globalShortcut.register(previousRegistered, () => {
+        this.startScreenshot().catch((error) => debugLog(`screenshot failed: ${error.message}`));
+      })) {
+        this.registeredShotAccelerator = previousRegistered;
+        this.shotHotkeyRegistered = true;
+      }
+      return { ok: false, reason: '快捷键注册失败，可能已被其他软件占用' };
+    }
+
+    this.screenshotHotkey = canonical;
+    this.registeredShotAccelerator = canonical;
+    this.shotHotkeyRegistered = true;
+    this.saveState();
+    this.updateTrayMenu();
+    debugLog(`screenshot hotkey set to ${canonical}`);
+    return { ok: true, hotkey: canonical };
+  }
+
+  openShotSettings() {
+    if (this.shotSettingsWin && !this.shotSettingsWin.isDestroyed()) {
+      this.shotSettingsWin.show();
+      this.shotSettingsWin.focus();
+      return;
+    }
+    const win = new BrowserWindow({
+      width: 440,
+      height: 350,
+      resizable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      autoHideMenuBar: true,
+      show: false,
+      title: '截图快捷键设置',
+      backgroundColor: nativeTheme.shouldUseDarkColors ? '#1f1f23' : '#f6f6f8',
+      icon: path.join(APP_DIR, 'assets', 'paw.ico'),
+      webPreferences: {
+        preload: path.join(APP_DIR, 'preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    this.shotSettingsWin = win;
+    win.on('closed', () => {
+      if (this.shotSettingsWin === win) this.shotSettingsWin = null;
+    });
+    win.webContents.on('did-finish-load', () => debugLog('settings page loaded'));
+    win.webContents.on('did-fail-load', (_event, code, description) => {
+      debugLog(`settings did-fail-load ${code} ${description}`);
+      if (!win.isDestroyed()) win.destroy();
+    });
+    win.once('ready-to-show', () => {
+      if (win.isDestroyed()) return;
+      win.show();
+      win.focus();
+    });
+    win.loadFile(path.join(APP_DIR, 'renderer', 'shot-settings.html'))
+      .catch((error) => debugLog(`settings load failed: ${error.message}`));
+  }
+
+  async startScreenshot() {
+    if (this.shotSession && !this.shotSession.win.isDestroyed()) {
+      this.shotSession.win.show();
+      this.shotSession.win.focus();
+      return;
+    }
+    if (this.shotCapturing) return;
+    this.shotCapturing = true;
+
+    // Hide the companion windows during capture without changing this.hidden,
+    // then restore them once the user finishes or cancels.
+    if (this.petWin) this.petWin.hide();
+    if (this.panelWin) this.panelWin.hide();
+
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 180));
+      const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+      const scaleFactor = display.scaleFactor || 1;
+      const reqW = Math.max(1, Math.round(display.bounds.width * scaleFactor));
+      const reqH = Math.max(1, Math.round(display.bounds.height * scaleFactor));
+      const sources = await desktopCapturer.getSources({
+        types: ['screen'],
+        thumbnailSize: { width: reqW, height: reqH },
+      });
+      const source = sources.find((item) => item.display_id === String(display.id)) || sources[0];
+      if (!source || source.thumbnail.isEmpty()) throw new Error('未获取到屏幕画面');
+
+      const payload = {
+        image: source.thumbnail.toDataURL(),
+        width: display.bounds.width,
+        height: display.bounds.height,
+        scaleFactor,
+        hotkeyText: this.screenshotHotkey && this.shotHotkeyRegistered
+          ? formatAccelerator(this.screenshotHotkey)
+          : '',
+      };
+
+      const win = new BrowserWindow({
+        x: display.bounds.x,
+        y: display.bounds.y,
+        width: display.bounds.width,
+        height: display.bounds.height,
+        frame: false,
+        transparent: false,
+        backgroundColor: '#000000',
+        resizable: false,
+        movable: false,
+        minimizable: false,
+        maximizable: false,
+        fullscreenable: false,
+        skipTaskbar: true,
+        hasShadow: false,
+        alwaysOnTop: true,
+        show: false,
+        icon: path.join(APP_DIR, 'assets', 'paw.ico'),
+        webPreferences: {
+          preload: path.join(APP_DIR, 'preload.js'),
+          contextIsolation: true,
+          nodeIntegration: false,
+          backgroundThrottling: false,
+        },
+      });
+      win.setAlwaysOnTop(true, 'screen-saver');
+      win.setMenuBarVisibility(false);
+
+      const session = { win, display, payload, closedHandled: false };
+      this.shotSession = session;
+      win.on('closed', () => {
+        if (session.closedHandled) return;
+        session.closedHandled = true;
+        debugLog('screenshot window closed');
+        if (this.shotSession === session) this.shotSession = null;
+        this.restorePetAfterShot();
+      });
+      win.loadFile(path.join(APP_DIR, 'renderer', 'screenshot.html'))
+        .catch((error) => {
+          debugLog(`screenshot page load failed: ${error.message}`);
+          if (this.shotSession === session) this.endScreenshotSession();
+        });
+      win.webContents.on('did-fail-load', (_event, code, description) => {
+        debugLog(`screenshot did-fail-load ${code} ${description}`);
+        if (this.shotSession === session) this.endScreenshotSession();
+      });
+      win.once('ready-to-show', () => {
+        if (win.isDestroyed()) return;
+        // On Windows, a hidden window entering fullscreen early can end up
+        // sized to the work area (taskbar visible) with a stretched page.
+        // Cover the display bounds explicitly instead.
+        const bounds = {
+          x: display.bounds.x,
+          y: display.bounds.y,
+          width: display.bounds.width,
+          height: display.bounds.height,
+        };
+        win.setBounds(bounds);
+        win.show();
+        win.setBounds(bounds);
+        win.focus();
+      });
+      debugLog(`screenshot overlay opened on display ${display.id}`);
+    } catch (error) {
+      debugLog(`startScreenshot failed: ${error.stack || error}`);
+      const failedSession = this.shotSession;
+      this.shotSession = null;
+      if (failedSession && failedSession.win && !failedSession.win.isDestroyed()) {
+        failedSession.closedHandled = true;
+        failedSession.win.destroy();
+      }
+      this.restorePetAfterShot();
+    } finally {
+      this.shotCapturing = false;
+    }
+  }
+
+  restorePetAfterShot() {
+    if (this.hidden) return;
+    if (this.petWin && !this.petWin.isDestroyed()) this.petWin.showInactive();
+    if (this.panelWin && this.panelReady && !this.panelHidden && !this.panelWin.isDestroyed()) {
+      this.panelWin.showInactive();
+    }
+  }
+
+  isValidShotPng(dataUrl) {
+    return typeof dataUrl === 'string'
+      && dataUrl.startsWith('data:image/png;base64,')
+      && dataUrl.length > 32
+      && dataUrl.length < 80_000_000;
+  }
+
+  async endScreenshotSession(options = {}) {
+    const session = this.shotSession;
+    if (!session) return;
+    session.closedHandled = true;
+    this.shotSession = null;
+
+    let copied = false;
+    if (options.copyDataUrl && this.isValidShotPng(options.copyDataUrl)) {
+      try {
+        const image = nativeImage.createFromDataURL(options.copyDataUrl);
+        if (!image.isEmpty()) {
+          const png = image.toPNG();
+          if (typeof clipboard.writeImage === 'function') {
+            clipboard.writeImage(image);
+          } else if (typeof clipboard.write === 'function' && typeof ClipboardItem === 'function') {
+            const item = new ClipboardItem({
+              'image/png': new Blob([png], { type: 'image/png' }),
+            });
+            await clipboard.write([item]);
+          } else {
+            throw new Error('当前 Electron 运行时不支持写入图片到剪贴板');
+          }
+          copied = true;
+          debugLog(`screenshot copied to clipboard (${image.getSize().width}x${image.getSize().height})`);
+        }
+      } catch (error) {
+        debugLog(`clipboard write failed: ${error.message}`);
+      }
+    }
+
+    if (!session.win.isDestroyed()) session.win.close();
+    debugLog(`screenshot session ended copied=${copied}`);
+    this.restorePetAfterShot();
+  }
+
+  async saveScreenshot(dataUrl) {
+    if (!this.isValidShotPng(dataUrl)) return { ok: false, reason: '图片数据无效' };
+    try {
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+      const defaultDir = path.join(app.getPath('pictures'), 'DSH Pet');
+      fs.mkdirSync(defaultDir, { recursive: true });
+      const options = {
+        title: '保存截图',
+        defaultPath: path.join(defaultDir, `截图-${stamp}.png`),
+        filters: [{ name: 'PNG 图片', extensions: ['png'] }],
+      };
+      const result = this.shotSession?.win && !this.shotSession.win.isDestroyed()
+        ? await dialog.showSaveDialog(this.shotSession.win, options)
+        : await dialog.showSaveDialog(options);
+      if (result.canceled || !result.filePath) return { ok: false, canceled: true };
+      const image = nativeImage.createFromDataURL(dataUrl);
+      if (image.isEmpty()) return { ok: false, reason: '图片为空' };
+      fs.writeFileSync(result.filePath, image.toPNG());
+      debugLog(`screenshot saved to ${result.filePath}`);
+      return { ok: true, filePath: result.filePath };
+    } catch (error) {
+      return { ok: false, reason: error.message || String(error) };
+    }
   }
 
   quit() {
@@ -704,7 +1054,93 @@ class PetController {
     ipcMain.on('panel:size', (event, size) => {
       if (this.panelWin && event.sender === this.panelWin.webContents) this.handlePanelSize(size);
     });
+
+    ipcMain.handle('shot:bootstrap', (event) => {
+      if (!this.shotSession || event.sender !== this.shotSession.win.webContents) return null;
+      return this.shotSession.payload;
+    });
+    ipcMain.on('shot:finish', (event, dataUrl) => {
+      if (this.shotSession && event.sender === this.shotSession.win.webContents) {
+        this.endScreenshotSession({ copyDataUrl: dataUrl });
+      }
+    });
+    ipcMain.on('shot:cancel', (event) => {
+      if (this.shotSession && event.sender === this.shotSession.win.webContents) {
+        this.endScreenshotSession();
+      }
+    });
+    ipcMain.handle('shot:save', (event, dataUrl) => {
+      if (!this.shotSession || event.sender !== this.shotSession.win.webContents) {
+        return Promise.resolve({ ok: false, reason: '截图会话已结束' });
+      }
+      return this.saveScreenshot(dataUrl);
+    });
+
+    ipcMain.handle('shot-settings:bootstrap', (event) => {
+      if (!this.shotSettingsWin || event.sender !== this.shotSettingsWin.webContents) return null;
+      return {
+        hotkey: this.screenshotHotkey,
+        defaultHotkey: DEFAULT_SHOT_HOTKEY,
+        registered: this.shotHotkeyRegistered,
+        dark: nativeTheme.shouldUseDarkColors,
+      };
+    });
+    ipcMain.handle('shot-settings:apply', (event, accelerator) => {
+      if (!this.shotSettingsWin || event.sender !== this.shotSettingsWin.webContents) {
+        return { ok: false, reason: '设置窗口无效' };
+      }
+      return this.applyScreenshotHotkey(accelerator);
+    });
+    ipcMain.on('shot-settings:close', (event) => {
+      if (this.shotSettingsWin && event.sender === this.shotSettingsWin.webContents) {
+        this.shotSettingsWin.close();
+      }
+    });
   }
+}
+
+/**
+ * Deterministic synthetic desktop image for offscreen --selftest rendering.
+ * Avoids capturing the user's real desktop during self-tests.
+ */
+function makeMockScreenshotDataUrl(width, height) {
+  const buffer = Buffer.alloc(width * height * 4);
+  const setPixel = (x, y, r, g, b) => {
+    if (x < 0 || y < 0 || x >= width || y >= height) return;
+    const i = (y * width + x) * 4;
+    buffer[i] = b;
+    buffer[i + 1] = g;
+    buffer[i + 2] = r;
+    buffer[i + 3] = 255;
+  };
+  const fillRect = (x, y, w, h, color) => {
+    for (let yy = Math.max(0, y); yy < Math.min(height, y + h); yy += 1) {
+      for (let xx = Math.max(0, x); xx < Math.min(width, x + w); xx += 1) {
+        setPixel(xx, yy, color[0], color[1], color[2]);
+      }
+    }
+  };
+
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      setPixel(x, y, 52 + Math.round((x / width) * 45), 96 + Math.round((y / height) * 50), 158 + Math.round((x / width) * 50));
+    }
+  }
+  // Fake app windows, sidebars, buttons and code lines so annotations are legible.
+  fillRect(90, 70, 760, 540, [246, 247, 250]);
+  fillRect(90, 70, 760, 34, [222, 226, 234]);
+  fillRect(108, 122, 150, 460, [232, 236, 244]);
+  for (let i = 0; i < 8; i += 1) fillRect(122, 142 + i * 48, 108, 12, [170, 182, 204]);
+  for (let i = 0; i < 10; i += 1) {
+    fillRect(292, 136 + i * 44, 420 + ((i * 37) % 110), 14, [186 - (i % 3) * 25, 198, 214]);
+  }
+  fillRect(500, 42, 690, 420, [36, 40, 48]);
+  fillRect(500, 42, 690, 30, [58, 64, 76]);
+  const codeColors = [[130, 200, 255], [255, 180, 120], [150, 220, 150], [220, 170, 255]];
+  for (let i = 0; i < 12; i += 1) {
+    fillRect(530 + (i % 3) * 26, 92 + i * 28, 300 + ((i * 53) % 280), 11, codeColors[i % codeColors.length]);
+  }
+  return nativeImage.createFromBitmap(buffer, { width, height }).toDataURL();
 }
 
 // -------------------------------------------------------------------- selftest
@@ -732,6 +1168,29 @@ async function runSelfTest(outDir) {
   ipcMain.on('panel:size', (event, size) => {
     const entry = responses.get(event.sender.id);
     if (entry?.kind === 'panel' && size) entry.size = size;
+  });
+  ipcMain.handle('shot:bootstrap', (event) => {
+    const entry = responses.get(event.sender.id);
+    return entry?.kind === 'shot' ? entry.model : null;
+  });
+  ipcMain.on('shot:finish', (event, dataUrl) => {
+    const entry = responses.get(event.sender.id);
+    if (entry?.kind === 'shot') entry.finished = dataUrl;
+  });
+  ipcMain.on('shot:cancel', (event) => {
+    const entry = responses.get(event.sender.id);
+    if (entry?.kind === 'shot') entry.cancelled = true;
+  });
+  ipcMain.handle('shot:save', () => ({ ok: true, filePath: 'mock.png' }));
+  ipcMain.handle('shot-settings:bootstrap', (event) => {
+    const entry = responses.get(event.sender.id);
+    return entry?.kind === 'shot-settings' ? entry.model : null;
+  });
+  ipcMain.handle('shot-settings:apply', (event, accelerator) => {
+    const entry = responses.get(event.sender.id);
+    if (entry?.kind !== 'shot-settings') return { ok: false, reason: 'mock window mismatch' };
+    entry.model = { ...entry.model, hotkey: accelerator };
+    return { ok: true, hotkey: accelerator };
   });
 
   const webPreferences = {
@@ -861,6 +1320,146 @@ async function runSelfTest(outDir) {
     files.push(path.basename(file));
   }
   panelWin.destroy();
+
+  // Screenshot editor: synthetic desktop, real pointer interactions, double-click export.
+  const shotWidth = 1280;
+  const shotHeight = 800;
+  const shotWin = new BrowserWindow({
+    ...baseWindow,
+    width: shotWidth,
+    height: shotHeight,
+    backgroundColor: '#000000',
+  });
+  const shotEntry = {
+    kind: 'shot',
+    model: {
+      image: makeMockScreenshotDataUrl(shotWidth, shotHeight),
+      width: shotWidth,
+      height: shotHeight,
+      scaleFactor: 1,
+      hotkeyText: formatAccelerator(DEFAULT_SHOT_HOTKEY),
+    },
+    finished: null,
+    cancelled: false,
+  };
+  responses.set(shotWin.webContents.id, shotEntry);
+  shotWin.setPosition(-20000, -20000);
+  await shotWin.loadFile(path.join(APP_DIR, 'renderer', 'screenshot.html'));
+  shotWin.showInactive();
+  await sleep(500);
+
+  const saveRawPng = (name) => {
+    const file = path.join(outDir, `${name}.png`);
+    return shotWin.webContents.capturePage().then((image) => {
+      fs.writeFileSync(file, image.toPNG());
+      files.push(`${name}.png`);
+    });
+  };
+  await saveRawPng('shot-select');
+
+  await shotWin.webContents.executeJavaScript(`(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const pe = (type, x, y) => window.dispatchEvent(new PointerEvent(type, {
+      clientX: x, clientY: y, button: 0, buttons: type === 'pointerup' ? 0 : 1, bubbles: true,
+    }));
+    const drag = async (x1, y1, x2, y2, steps = 8) => {
+      pe('pointerdown', x1, y1);
+      for (let i = 1; i <= steps; i += 1) {
+        pe('pointermove', x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps);
+        await sleep(5);
+      }
+      pe('pointerup', x2, y2);
+      await sleep(20);
+    };
+    await drag(200, 150, 1060, 650);
+    await drag(240, 190, 470, 330);
+    document.querySelector('.swatch[data-color="#0a84ff"]').click();
+    document.querySelector('.tool-btn[data-tool="ellipse"]').click();
+    await drag(520, 190, 760, 330);
+    document.querySelector('.swatch[data-color="#ff9500"]').click();
+    document.querySelector('.tool-btn[data-tool="arrow"]').click();
+    await drag(820, 200, 990, 330);
+    document.querySelector('.tool-btn[data-tool="mosaic"]').click();
+    await drag(770, 332, 1010, 430);
+    document.querySelector('.swatch[data-color="#ffcc00"]').click();
+    document.querySelector('.tool-btn[data-tool="pen"]').click();
+    pe('pointerdown', 240, 420);
+    for (let i = 1; i <= 24; i += 1) {
+      pe('pointermove', 240 + i * 9, 420 + Math.sin(i / 3) * 22);
+      await sleep(5);
+    }
+    pe('pointerup', 456, 420);
+    await sleep(30);
+    document.querySelector('.swatch[data-color="#ff3b30"]').click();
+    document.querySelector('.tool-btn[data-tool="text"]').click();
+    pe('pointerdown', 260, 540);
+    pe('pointerup', 260, 540);
+    await sleep(40);
+    const input = document.getElementById('text-input');
+    input.value = '截图标注示例';
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await sleep(80);
+    // Undo + redo keeps all shapes while exercising history stacks.
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }));
+    await sleep(20);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true }));
+    document.querySelector('.tool-btn[data-tool="rect"]').click();
+    await sleep(100);
+  })()`);
+
+  await saveRawPng('shot-annotate');
+
+  await shotWin.webContents.executeJavaScript(`
+    (async () => {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const fire = (type) => window.dispatchEvent(new PointerEvent(type, {
+        clientX: 600, clientY: 430, button: 0, buttons: type === 'pointerup' ? 0 : 1, bubbles: true,
+      }));
+      // Real double-click sequence: two quick clicks inside the selection.
+      fire('pointerdown'); await sleep(15); fire('pointerup');
+      await sleep(120);
+      fire('pointerdown'); await sleep(15); fire('pointerup');
+    })()
+  `);
+  const exportDeadline = Date.now() + 3000;
+  while (!shotEntry.finished && Date.now() < exportDeadline) await sleep(30);
+  if (!shotEntry.finished) throw new Error('selftest: double-click did not export screenshot');
+  const exportedPng = nativeImage.createFromDataURL(shotEntry.finished).toPNG();
+  fs.writeFileSync(path.join(outDir, 'shot-output.png'), exportedPng);
+  files.push('shot-output.png');
+
+  const shotContentsId = shotWin.webContents.id;
+  shotWin.destroy();
+  responses.delete(shotContentsId);
+
+  const settingsWin = new BrowserWindow({
+    ...baseWindow,
+    width: 440,
+    height: 350,
+    backgroundColor: '#f6f6f8',
+  });
+  const settingsEntry = {
+    kind: 'shot-settings',
+    model: { hotkey: DEFAULT_SHOT_HOTKEY, defaultHotkey: DEFAULT_SHOT_HOTKEY, dark: false },
+  };
+  responses.set(settingsWin.webContents.id, settingsEntry);
+  settingsWin.setPosition(-20000, -20000);
+  await settingsWin.loadFile(path.join(APP_DIR, 'renderer', 'shot-settings.html'));
+  settingsWin.showInactive();
+  await sleep(350);
+  await settingsWin.webContents.executeJavaScript(`(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    document.getElementById('recorder').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await sleep(40);
+    window.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 's', code: 'KeyS', ctrlKey: true, altKey: true, bubbles: true, cancelable: true,
+    }));
+    await sleep(150);
+  })()`);
+  const settingsImg = await settingsWin.webContents.capturePage();
+  fs.writeFileSync(path.join(outDir, 'shot-settings.png'), settingsImg.toPNG());
+  files.push('shot-settings.png');
+  settingsWin.destroy();
 
   fs.writeFileSync(
     path.join(outDir, 'manifest.json'),
