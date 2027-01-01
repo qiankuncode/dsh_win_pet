@@ -1,0 +1,13 @@
+{
+  "name": "dsh-pet-win",
+  "productName": "DSH Pet Win",
+  "version": "1.0.1",
+  "private": true,
+  "description": "Windows desktop pet companion for DeepSeek Harness",
+  "main": "main.js",
+  "license": "MIT",
+  "scripts": {
+    "start": "node tools/launch.js",
+    "test": "node --test"
+  }
+}

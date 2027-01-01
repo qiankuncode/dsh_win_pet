@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Pet companion">
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="#F4F1E8"/>
+  <ellipse cx="32" cy="52" rx="17" ry="4" fill="#0B1F16" opacity="0.12"/>
+  <path d="M15 43c-3.6-3.6-5-8.2-5-13 0-9.4 9.2-15 22-15s22 5.6 22 15c0 4.8-1.4 9.4-5 13z" fill="#7FC8A9" stroke="#4E9C7D" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M32 15c0-4.4 2.4-7.4 6.8-8.6-.8 4.6-2.8 7.8-6.8 8.6z" fill="#5FAE72" stroke="#3F8A55" stroke-width="1.4" stroke-linejoin="round"/>
+  <circle cx="24.5" cy="30" r="3.4" fill="#26362E"/>
+  <circle cx="39.5" cy="30" r="3.4" fill="#26362E"/>
+  <circle cx="25.6" cy="28.9" r="1.1" fill="#FFFFFF"/>
+  <circle cx="40.6" cy="28.9" r="1.1" fill="#FFFFFF"/>
+  <path d="M28.5 36.5c2.2 2.1 4.8 2.1 7 0" fill="none" stroke="#26362E" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="48" cy="45" r="7.5" fill="#34A853" stroke="#F4F1E8" stroke-width="3"/>
+</svg>

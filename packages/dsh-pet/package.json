@@ -1,0 +1,23 @@
+{
+  "name": "@local/dsh-pet",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Publishes live DeepSeek Harness session status for the desktop pet companion.",
+  "exports": {
+    ".": "./bridge.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "bridge.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

@@ -1,0 +1,8 @@
+node_modules/
+*.log
+*.tmp
+docs/selftest/
+.env
+.env.*
+Thumbs.db
+.DS_Store

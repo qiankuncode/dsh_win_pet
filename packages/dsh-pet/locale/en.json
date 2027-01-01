@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Desktop pet bridge",
+    "description": "Publishes current session names and states for the floating desktop pet app (macOS / Windows)."
+  }
+}
