@@ -112,4 +112,7 @@ api.onPanelModel(render);
 api.panelBootstrap().then((model) => {
   if (model) render(model);
 });
-window.addEventListener('contextmenu', (event) => event.preventDefault());
+window.addEventListener('contextmenu', (event) => {
+  event.preventDefault();
+  api.panelContextMenu();
+});

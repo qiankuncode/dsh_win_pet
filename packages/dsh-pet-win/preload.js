@@ -21,4 +21,5 @@ contextBridge.exposeInMainWorld('petAPI', {
   onPanelModel: (callback) => subscribe('panel:model', callback),
   dismiss: (key) => ipcRenderer.send('panel:dismiss', key),
   reportSize: (width, height) => ipcRenderer.send('panel:size', { width, height }),
+  panelContextMenu: () => ipcRenderer.send('panel:context-menu'),
 });

@@ -68,6 +68,7 @@ class PetController {
     this.panelWin = null;
     this.tray = null;
     this.hidden = false;
+    this.panelHidden = persisted.panelHidden === true;
     this.panelReady = false;
     this.panelSize = { width: 200, height: 98 };
     this.dragging = null;
@@ -190,6 +191,7 @@ class PetController {
       version: 1,
       petId: this.petId,
       origin: this.origin,
+      panelHidden: this.panelHidden,
       ...this.model.persistence(),
     };
     try {
@@ -266,6 +268,7 @@ class PetController {
     const template = [
       { label: '显示宠物 (Ctrl+Alt+P)', enabled: this.hidden, click: () => this.showPet() },
       { label: '隐藏宠物 (Ctrl+Alt+P)', enabled: !this.hidden, click: () => this.hidePet() },
+      { label: this.panelHidden ? '显示浮窗' : '隐藏浮窗', click: () => this.togglePanel() },
       { type: 'separator' },
       { label: '清除已完成', click: () => this.dismissCompleted() },
       { label: '回到右下角', click: () => this.resetPosition() },
@@ -287,37 +290,50 @@ class PetController {
       template.push({ label: '清除已完成', click: () => this.dismissCompleted() });
     }
     template.push({ label: '回到右下角', click: () => this.resetPosition() });
+    template.push({ label: this.panelHidden ? '显示浮窗' : '隐藏浮窗', click: () => this.togglePanel() });
     template.push({ label: '隐藏宠物', click: () => this.hidePet() });
     template.push({ type: 'separator' });
     template.push({ label: '退出桌面宠物', click: () => this.quit() });
     return template;
   }
 
+  panelMenuTemplate() {
+    return [{ label: '隐藏浮窗', click: () => this.hidePanel() }];
+  }
+
+  showPanelMenu() {
+    if (!this.panelWin || this.panelWin.isDestroyed()) return;
+    this.popupWindowMenu(this.panelWin, this.panelMenuTemplate());
+  }
+
   showPetMenu() {
     if (!this.petWin || this.petWin.isDestroyed()) return;
-    const petWin = this.petWin;
-    const menu = Menu.buildFromTemplate(this.petMenuTemplate());
+    this.popupWindowMenu(this.petWin, this.petMenuTemplate());
+  }
+
+  popupWindowMenu(win, template) {
+    const menu = Menu.buildFromTemplate(template);
     const restoreFocusable = () => {
-      if (petWin.isDestroyed()) return;
+      if (win.isDestroyed()) return;
       try {
-        if (petWin.isFocused()) petWin.blur();
-        petWin.setFocusable(false);
+        if (win.isFocused()) win.blur();
+        win.setFocusable(false);
       } catch (error) {
         debugLog(`menu restore failed: ${error.message}`);
       }
-      debugLog('pet menu closed');
+      debugLog('window menu closed');
     };
-    debugLog('show pet menu');
+    debugLog('show window menu');
     if (process.platform === 'win32') {
       // A Win32 popup menu owned by a non-focusable window never sees the
       // click-away / Escape dismissal. Temporarily let the pet window take
       // the foreground so the native menu behaves normally, then restore the
       // no-activate behaviour when the menu closes.
-      petWin.setFocusable(true);
-      petWin.focus();
+      win.setFocusable(true);
+      win.focus();
     }
     menu.popup({
-      window: petWin,
+      window: win,
       callback: restoreFocusable,
     });
   }
@@ -593,7 +609,7 @@ class PetController {
   showPet() {
     this.hidden = false;
     if (this.petWin) this.petWin.showInactive();
-    if (this.panelWin && this.panelReady) this.panelWin.showInactive();
+    if (this.panelWin && this.panelReady && !this.panelHidden) this.panelWin.showInactive();
     this.refresh();
     this.updateTrayMenu();
   }
@@ -604,6 +620,27 @@ class PetController {
     if (this.petWin) this.petWin.hide();
     this.updateTrayMenu();
     debugLog('hidden');
+  }
+
+  hidePanel() {
+    this.panelHidden = true;
+    if (this.panelWin) this.panelWin.hide();
+    this.saveState();
+    this.updateTrayMenu();
+    debugLog('panel hidden');
+  }
+
+  showPanel() {
+    this.panelHidden = false;
+    if (!this.hidden && this.panelWin && this.panelReady) this.panelWin.showInactive();
+    this.saveState();
+    this.updateTrayMenu();
+    debugLog('panel shown');
+  }
+
+  togglePanel() {
+    if (this.panelHidden) this.showPanel();
+    else this.hidePanel();
   }
 
   toggleVisible() {
@@ -631,7 +668,7 @@ class PetController {
     this.layoutTaskPanel();
     if (!this.panelReady) {
       this.panelReady = true;
-      if (!this.hidden) this.panelWin.showInactive();
+      if (!this.hidden && !this.panelHidden) this.panelWin.showInactive();
     }
   }
 
@@ -655,6 +692,9 @@ class PetController {
     });
     ipcMain.on('pet:context-menu', (event) => {
       if (this.petWin && event.sender === this.petWin.webContents) this.showPetMenu();
+    });
+    ipcMain.on('panel:context-menu', (event) => {
+      if (this.panelWin && event.sender === this.panelWin.webContents) this.showPanelMenu();
     });
     ipcMain.on('panel:dismiss', (event, key) => {
       if (this.panelWin && event.sender === this.panelWin.webContents && typeof key === 'string') {
